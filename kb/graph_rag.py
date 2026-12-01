@@ -12,11 +12,15 @@ Global/community summaries (Edge et al., 2024) are a stretch goal; this is the *
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from collections import deque
 from functools import lru_cache
 
-from . import llm
+import networkx as nx
+
+from . import config, llm
+from .crawl import load_pages
 from .flat_rag import generate
 from .graph_build import canon, load
 from .retriever import get_retriever, tokenize
@@ -208,14 +212,161 @@ def related(entity: str, g=None) -> list[str]:
     return sorted(set(out))
 
 
+# ------------------------------------------------------- global: community summaries
+COMMUNITIES_FILE = config.OUT / "community_summaries.json"
+
+COMMUNITY_SUMMARY_SYSTEM = """You summarize one thematic community of a knowledge graph for the Graph Nexus JavaScript SDK.
+Write a dense, factual community report using ONLY the provided graph facts and page excerpts.
+Rules:
+- Keep every exact API name, option, default, limitation, and enumerated item (do NOT drop items from lists).
+- Cite the source page slug in square brackets after each fact, e.g. [graph-nexus-integrations-webgl].
+- Start with a short "# <Community Title>" heading, followed by bullet points grouped by sub-topic."""
+
+MAP_SYSTEM = """You are the map step of GraphRAG Global Search over community summaries of the Graph Nexus SDK.
+Given a question and ONE community summary, extract only the facts/points relevant to answering the question.
+Reply with one JSON object and nothing else:
+{"score": <integer 0-100, 0 if irrelevant>, "points": "<concise bullet points with [slug] citations, empty if score=0>"}"""
+
+
+def _summarize_community(args: tuple[int, set[str], object]) -> dict:
+    cid, comm, g = args
+    llm_lines, other_lines = [], []
+    seen = set()
+    for u in comm:
+        for _, v, d in g.out_edges(u, data=True):
+            if v not in comm or d.get("relation") in SKIP_RELATIONS:
+                continue
+            src = d.get("source", "")
+            line = f"{_label(g, u)} -[{d['relation']}]-> {_label(g, v)}"
+            if d.get("layer") == "llm":
+                line += f" [{src}] \"{d.get('evidence', '')}\""
+                if line not in seen:
+                    seen.add(line)
+                    llm_lines.append(line)
+            else:
+                cited = [n.split(":", 1)[1] for n in (u, v) if n.startswith("page:")]
+                line += " [" + ", ".join(cited or [src]) + "]"
+                if line not in seen:
+                    seen.add(line)
+                    other_lines.append(line)
+
+    pages_in_comm = sorted(n.split(":", 1)[1] for n in comm if n.startswith("page:"))
+    page_map = {p["slug"]: p for p in load_pages()}
+    excerpts = []
+    for slug in pages_in_comm[:8]:
+        p = page_map.get(slug)
+        if p:
+            excerpts.append(f"[{slug}] {p['title']}\n{p['markdown'][:1200]}")
+
+    facts_block = "\n".join((llm_lines + other_lines)[:80]) or "(none)"
+    excerpts_block = "\n\n".join(excerpts)[:7000] or "(none)"
+    prompt = (
+        f"Community {cid} ({len(comm)} nodes, pages: {', '.join(pages_in_comm) or 'none'}):\n\n"
+        f"Graph facts:\n{facts_block}\n\n"
+        f"Page excerpts:\n{excerpts_block}"
+    )
+    summary = llm.chat(prompt, system=COMMUNITY_SUMMARY_SYSTEM, tier="strong", max_tokens=700).strip()
+    return {"id": cid, "size": len(comm), "pages": pages_in_comm, "summary": summary}
+
+
+def build_communities(g=None, min_size: int = 3, seed: int = 42) -> dict:
+    """Cluster the knowledge graph via Louvain and summarize each community."""
+    g = g or graph()
+    ug = nx.Graph()
+    for u, v, d in g.edges(data=True):
+        if d.get("relation") in SKIP_RELATIONS or u == v:
+            continue
+        w = 3.0 if d.get("layer") == "llm" else 1.0
+        if ug.has_edge(u, v):
+            ug[u][v]["weight"] = max(ug[u][v]["weight"], w)
+        else:
+            ug.add_edge(u, v, weight=w)
+
+    comms = [c for c in nx.community.louvain_communities(ug, weight="weight", seed=seed) if len(c) >= min_size]
+    comms.sort(key=len, reverse=True)
+    llm.reset_usage()
+    print(f"  summarizing {len(comms)} Louvain communities with {config.WORKERS} workers ...")
+    summaries = llm.pmap(_summarize_community, [(i, c, g) for i, c in enumerate(comms)])
+    COMMUNITIES_FILE.write_text(json.dumps(summaries, indent=1, ensure_ascii=False), encoding="utf-8")
+    u = llm.reset_usage()
+    stats = {
+        "communities": len(summaries),
+        "total_nodes_covered": sum(s["size"] for s in summaries),
+        "calls": u.calls,
+        "input_tokens": u.input_tokens,
+        "output_tokens": u.output_tokens,
+        "llm_seconds": round(u.seconds, 1),
+        "cost_usd": round(u.cost_usd(), 4),
+    }
+    from .compile_wiki import _save_index_cost
+    _save_index_cost("global_communities", stats)
+    return stats
+
+
+def _load_communities() -> list[dict]:
+    if not COMMUNITIES_FILE.exists():
+        raise SystemExit("out/community_summaries.json missing: run `python -m kb.graph_rag --build-global` first")
+    return json.loads(COMMUNITIES_FILE.read_text(encoding="utf-8"))
+
+
+def _map_community(args: tuple[str, dict]) -> dict:
+    question, comm = args
+    prompt = f"Question: {question}\n\nCommunity {comm['id']} summary:\n{comm['summary']}"
+    raw = llm.chat(prompt, system=MAP_SYSTEM, tier="fast", max_tokens=300)
+    data = llm.parse_json(raw, default={})
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        score = int(float(data.get("score", 0)))
+    except (TypeError, ValueError):
+        score = 0
+    points = str(data.get("points") or "").strip()
+    return {"id": comm["id"], "score": score, "points": points}
+
+
+def global_answer(question: str, max_context_chars: int = 12000) -> dict:
+    """Microsoft GraphRAG-style Global Search: map over Louvain community summaries, then reduce."""
+    comms = _load_communities()
+    mapped = llm.pmap(_map_community, [(question, c) for c in comms])
+    relevant = [m for m in mapped if m["score"] > 0 and m["points"]]
+    relevant.sort(key=lambda m: -m["score"])
+
+    parts, used_len = [], 0
+    for m in relevant:
+        block = f"[Community {m['id']} (relevance {m['score']})]\n{m['points']}"
+        if parts and used_len + len(block) > max_context_chars:
+            break
+        parts.append(block)
+        used_len += len(block) + 2
+
+    context = "\n\n".join(parts) or "(no relevant community summaries found)"
+    known = {p["slug"] for p in load_pages()}
+    cited = [s for s in re.findall(r"\[([a-z0-9][a-z0-9-]*)", context) if s in known]
+    return {
+        "answer": generate(question, context),
+        "pages": list(dict.fromkeys(cited)),
+        "communities_matched": len(relevant),
+        "context_tokens": llm.approx_tokens(context),
+    }
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("question", nargs="*")
     ap.add_argument("--related")
     ap.add_argument("--hybrid", action="store_true")
+    ap.add_argument("--build-global", action="store_true", help="build Louvain community summaries")
+    ap.add_argument("--global", dest="use_global", action="store_true", help="answer using global community summaries")
     args = ap.parse_args()
-    if args.related:
+    if args.build_global:
+        print(json.dumps(build_communities(), indent=2))
+    elif args.related:
         print("\n".join(related(args.related)) or "(no semantic edges: did you build with the LLM layer?)")
+    elif args.use_global:
+        q = " ".join(args.question) or "Which of the centrality measures documented by Nexus take link direction into account, and which one ignores it?"
+        out = global_answer(q)
+        print(out["answer"], "\n\npages:", ", ".join(out["pages"]))
+        print("communities_matched:", out["communities_matched"], "| context_tokens:", out["context_tokens"])
     else:
         q = " ".join(args.question) or "Can I use the 3D view together with map mode?"
         out = answer(q, hybrid=args.hybrid)

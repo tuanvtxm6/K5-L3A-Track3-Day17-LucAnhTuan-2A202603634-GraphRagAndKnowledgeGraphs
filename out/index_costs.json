@@ -49,5 +49,14 @@
     "output_tokens": 80255,
     "llm_seconds": 939.1,
     "cost_usd": 0.1911
+  },
+  "global_communities": {
+    "communities": 30,
+    "total_nodes_covered": 1528,
+    "calls": 30,
+    "input_tokens": 82044,
+    "output_tokens": 38087,
+    "llm_seconds": 447.7,
+    "cost_usd": 0.0967
   }
 }

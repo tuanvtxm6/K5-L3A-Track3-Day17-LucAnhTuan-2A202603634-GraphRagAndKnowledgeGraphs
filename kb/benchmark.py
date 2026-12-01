@@ -32,6 +32,7 @@ def _systems() -> dict:
         "wiki": compile_wiki.answer,
         "graph": graph_rag.answer,
         "hybrid": lambda q: graph_rag.answer(q, hybrid=True),
+        "graph_global": graph_rag.global_answer,
     }
 
 

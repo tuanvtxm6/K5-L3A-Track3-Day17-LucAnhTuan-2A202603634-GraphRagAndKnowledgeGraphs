@@ -107,3 +107,16 @@ Theo loại (closed / flat / agentic / wiki / graph / hybrid): aggregation n=2: 
 > *"Với một bộ tài liệu SDK thật của công ty, tôi sẽ chọn **flat RAG trên `heading_chunks` + BM25** làm đường trả lời mặc định, cộng **compiled wiki chạy offline như một công cụ lint tài liệu**, vì…"*
 
 Flat đạt 98% (96% sau kiểm tay) với chi phí và latency thấp nhất ($0,0004, 1,9 s), và không hệ nào hơn nó có ý nghĩa thống kê. Wiki/graph không bao giờ hoà vốn về token so với flat, nhưng wiki phát hiện được 3 mâu thuẫn thật (PDF, Leaflet, obfuscation) chỉ với $0,23 — giá trị thật nằm ở việc sửa tài liệu, không phải ở lúc trả lời. Nếu người dùng hay hỏi câu "A có cần/hỗ trợ B không" thì nên dùng hybrid (+$0,0005/câu): q11 cho thấy chỉ khi các fact từ nhiều trang đặt cạnh nhau thì generator mới nêu mâu thuẫn. Agentic không đáng dùng với corpus nhỏ, gọi tên API rõ ràng như thế này.
+
+## 9. Bonus: Global summaries (Microsoft GraphRAG Global Search)
+
+- **Cài đặt (`kb/graph_rag.py`):** Chiếu đồ thị tri thức thành đồ thị vô hướng (bỏ cạnh cấu trúc `SKIP_RELATIONS`, trọng số `llm=3`, khác `=1`), gom cộng đồng bằng `nx.community.louvain_communities(seed=42)` thu được **30 cộng đồng** (kích thước ≥ 5, phủ 1 528 node). Bước index tóm tắt từng cộng đồng (`--build-global`) tốn **30 lời gọi**, 82 044 / 38 087 token, **$0,0967** (đã lưu trong `out/index_costs.json`). Bước hỏi (`global_answer` / `graph_global`) chạy map-reduce: 30 lời gọi `fast` lọc điểm liên quan + trích ý theo từng cộng đồng, rồi 1 lời gọi `strong` tổng hợp câu trả lời.
+- **Đo trên 2 câu `aggregation` (`q07`, `q21`):**
+
+| Câu hỏi | `flat` | `wiki` | `graph` (local) | `graph_global` | Recall (`graph_global`) | Chi phí / câu (`graph_global`) |
+|---|---|---|---|---|---|---|
+| `q07` (centrality direction) | 0,5 | 1,0 | 0,5 | **0,5** | 100% | $0,0115 (31 calls, 34,3K in) |
+| `q21` (≥5 ngôn ngữ WebGL không hỗ trợ) | 1,0 | 1,0 | 1,0 | **0,0** | 100% | $0,0099 (31 calls, 33,4K in) |
+| **Trung bình `aggregation` (n=2)** | **75%** | **100%** | **75%** | **25%** | **100%** | **$0,0107** (~26× `flat`) |
+
+- **Nhận xét:** Dù `graph_global` đạt recall 100% trên cả hai câu, chất lượng tóm tắt bị mất chi tiết (lossy compression): ở `q21`, đoạn trích trang khi tóm tắt cộng đồng bị cắt ở 1 200 ký tự nên danh sách 17 ngôn ngữ bị rụng chỉ còn 3 ví dụ (Hindi, Thai, Urdu) → 0 điểm. Ở `q07`, `graph_global` tìm đủ PageRank, Betweenness và Eigenvector nhưng kèm thêm Closeness/Degree từ `examples-centrality` nên bị judge trừ xuống 0,5. Ngoài ra chi phí map-reduce (31 lời gọi/câu, ~33,8K token vào, 13–15 s) cao gấp ~26 lần `flat` trên corpus 110 trang, cho thấy Global Search chỉ hợp khi câu hỏi thực sự cần tổng hợp chủ đề rộng across-corpus mà chunk retrieval không chạm tới, chứ không thay thế được chunk nguyên văn cho câu liệt kê chi tiết.

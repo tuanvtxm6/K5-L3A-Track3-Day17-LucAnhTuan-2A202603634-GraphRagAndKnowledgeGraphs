@@ -30,6 +30,7 @@ prices (USD per 1M tokens in / out, as recorded per row): strong 0.25 / 2 · fas
 |---|---|---|---|---|
 | wiki | 132 | 205079 / 89181 | 1059.0 | 0.2296 |
 | graph | 107 | 122451 / 80255 | 939.1 | 0.1911 |
+| global_communities | 30 | 82044 / 38087 | 447.7 | 0.0967 |
 
 ## Per-question scores
 
