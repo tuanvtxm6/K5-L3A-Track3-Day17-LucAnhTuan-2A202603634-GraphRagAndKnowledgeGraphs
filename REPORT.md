@@ -110,7 +110,7 @@ Flat đạt 98% (96% sau kiểm tay) với chi phí và latency thấp nhất ($
 
 ## 9. Bonus: Global summaries (Microsoft GraphRAG Global Search)
 
-- **Cài đặt (`kb/graph_rag.py`):** Chiếu đồ thị tri thức thành đồ thị vô hướng (bỏ cạnh cấu trúc `SKIP_RELATIONS`, trọng số `llm=3`, khác `=1`), gom cộng đồng bằng `nx.community.louvain_communities(seed=42)` thu được **30 cộng đồng** (kích thước ≥ 5, phủ 1 528 node). Bước index tóm tắt từng cộng đồng (`--build-global`) tốn **30 lời gọi**, 82 044 / 38 087 token, **$0,0967** (đã lưu trong `out/index_costs.json`). Bước hỏi (`global_answer` / `graph_global`) chạy map-reduce: 30 lời gọi `fast` lọc điểm liên quan + trích ý theo từng cộng đồng, rồi 1 lời gọi `strong` tổng hợp câu trả lời.
+- **Cài đặt (`kb/graph_rag.py`):** Chiếu đồ thị tri thức thành đồ thị vô hướng (bỏ cạnh cấu trúc `SKIP_RELATIONS`, trọng số `llm=3`, khác `=1`), gom cộng đồng bằng `nx.community.louvain_communities(seed=42)` thu được **30 cộng đồng** (kích thước ≥ 3 theo `min_size`, cộng đồng nhỏ nhất thực tế 8 node, phủ 1 528 node). Bước index tóm tắt từng cộng đồng (`--build-global`) tốn **30 lời gọi**, 82 044 / 38 087 token, **$0,0967** (đã lưu trong `out/index_costs.json`). Bước hỏi (`global_answer` / `graph_global`) chạy map-reduce: 30 lời gọi `fast` lọc điểm liên quan + trích ý theo từng cộng đồng, rồi 1 lời gọi `strong` tổng hợp câu trả lời.
 - **Đo trên 2 câu `aggregation` (`q07`, `q21`):**
 
 | Câu hỏi | `flat` | `wiki` | `graph` (local) | `graph_global` | Recall (`graph_global`) | Chi phí / câu (`graph_global`) |

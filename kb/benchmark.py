@@ -172,7 +172,7 @@ def report() -> str:
     by_sys = defaultdict(list)
     for r in latest.values():
         by_sys[r["system"]].append(r)
-    order = [s for s in ["closed_book", "flat", "agentic", "wiki", "graph", "hybrid"] if s in by_sys]
+    order = [s for s in ["closed_book", "flat", "agentic", "wiki", "graph", "hybrid", "graph_global"] if s in by_sys]
     types = sorted({r["type"] for r in latest.values()})
     lines = ["# Benchmark results", "",
              f"{len({r['id'] for r in latest.values()})} questions · generator = MODEL_STRONG "

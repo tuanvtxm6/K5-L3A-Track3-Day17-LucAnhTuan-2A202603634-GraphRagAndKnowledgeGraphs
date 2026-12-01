@@ -363,7 +363,7 @@ if __name__ == "__main__":
     elif args.related:
         print("\n".join(related(args.related)) or "(no semantic edges: did you build with the LLM layer?)")
     elif args.use_global:
-        q = " ".join(args.question) or "Which of the centrality measures documented by Nexus take link direction into account, and which one ignores it?"
+        q = " ".join(args.question) or "Give an overview of the main features of Graph Nexus."
         out = global_answer(q)
         print(out["answer"], "\n\npages:", ", ".join(out["pages"]))
         print("communities_matched:", out["communities_matched"], "| context_tokens:", out["context_tokens"])
